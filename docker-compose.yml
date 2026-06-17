@@ -1,0 +1,17 @@
+services:
+  rivenix:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      RIVENIX_JWT_SECRET: ${RIVENIX_JWT_SECRET:?set RIVENIX_JWT_SECRET in .env}
+      RIVENIX_DB_PATH: /app/data/rivenix.db
+      RIVENIX_STATIC_DIR: /app/dist
+      RIVENIX_PORT: 3000
+      RIVENIX_COOKIE_SECURE: ${RIVENIX_COOKIE_SECURE:-true}
+    volumes:
+      - rivenix_data:/app/data
+
+volumes:
+  rivenix_data:

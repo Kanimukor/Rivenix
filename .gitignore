@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+dist/
+
+# Tauri
+src-tauri/target/
+
+# Web server
+server/target/
+server/data/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.local
+
+# Logs
+*.log
+npm-debug.log*
+data

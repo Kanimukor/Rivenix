@@ -1,0 +1,8 @@
+# Исключения при загрузке на сервер (rsync/scp)
+node_modules/
+dist/
+src-tauri/target/
+server/target/
+.git/
+*.log
+.env
