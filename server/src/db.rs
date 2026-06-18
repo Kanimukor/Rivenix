@@ -105,6 +105,7 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_sms_otp_phone ON sms_otp(phone, purpose);
             ",
         )?;
+        self.add_column_if_missing("sms_otp", "client_ip", "TEXT")?;
         Ok(())
     }
 
@@ -367,6 +368,7 @@ impl Database {
         purpose: &str,
         code: &str,
         ttl_secs: i64,
+        client_ip: Option<&str>,
     ) -> SqlResult<()> {
         let now = Local::now();
         let created_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
@@ -387,10 +389,22 @@ impl Database {
         )?;
 
         self.conn.execute(
-            "INSERT INTO sms_otp (id, phone, purpose, code_hash, attempts, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-            params![Uuid::new_v4().to_string(), phone, purpose, hash, expires_at, created_at],
+            "INSERT INTO sms_otp (id, phone, purpose, code_hash, attempts, expires_at, created_at, client_ip) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)",
+            params![Uuid::new_v4().to_string(), phone, purpose, hash, expires_at, created_at, client_ip],
         )?;
         Ok(())
+    }
+
+    pub fn sms_ip_rate_limit_exceeded(&self, client_ip: &str, max_per_hour: i64) -> SqlResult<bool> {
+        let since = (Local::now() - chrono::Duration::hours(1))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sms_otp WHERE client_ip = ?1 AND created_at >= ?2",
+            params![client_ip, since],
+            |row| row.get(0),
+        )?;
+        Ok(count >= max_per_hour)
     }
 
     pub fn sms_cooldown_remaining(&self, phone: &str, purpose: &str, cooldown_secs: i64) -> SqlResult<i64> {

@@ -5,7 +5,7 @@ mod phone;
 mod sms;
 
 use auth::{clear_session_cookie, create_token, make_session_cookie, verify_token, COOKIE_NAME};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::{
     extract::{Query, State},
     response::{IntoResponse, Response},
@@ -190,7 +190,28 @@ fn issue_session(jar: CookieJar, state: &AppState, user: &User) -> Response {
     (jar, Json(auth_response_from_user(user))).into_response()
 }
 
-async fn send_sms_code(State(state): State<AppState>, Json(body): Json<SmsSendBody>) -> Response {
+fn client_ip_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|ip| !ip.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|ip| !ip.is_empty())
+        })
+}
+
+async fn send_sms_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SmsSendBody>,
+) -> Response {
+    let client_ip = client_ip_from_headers(&headers);
     let phone = match normalize_phone(&body.phone) {
         Ok(p) => p,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
@@ -207,6 +228,20 @@ async fn send_sms_code(State(state): State<AppState>, Json(body): Json<SmsSendBo
 
     {
         let db = state.db.lock().unwrap();
+
+        if let Some(ref ip) = client_ip {
+            let exceeded = match db.sms_ip_rate_limit_exceeded(ip, 10) {
+                Ok(v) => v,
+                Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e)),
+            };
+            if exceeded {
+                return err_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Слишком много запросов с вашего IP. Попробуйте позже.",
+                );
+            }
+        }
+
         let exists = match db.get_user_by_phone(&phone) {
             Ok(v) => v.is_some(),
             Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e)),
@@ -235,12 +270,12 @@ async fn send_sms_code(State(state): State<AppState>, Json(body): Json<SmsSendBo
                 .into_response();
         }
 
-        if let Err(e) = db.create_sms_otp(&phone, purpose, &code, 300) {
+        if let Err(e) = db.create_sms_otp(&phone, purpose, &code, 300, client_ip.as_deref()) {
             return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e));
         }
     }
 
-    if let Err(e) = send_otp_sms(&sms, &phone, &code).await {
+    if let Err(e) = send_otp_sms(&sms, &phone, &code, client_ip.as_deref()).await {
         return err_response(StatusCode::BAD_GATEWAY, e);
     }
 
