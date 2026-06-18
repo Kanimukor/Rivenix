@@ -5,12 +5,17 @@ pub struct User {
     pub id: String,
     pub username: String,
     pub password_hash: String,
+    pub phone: Option<String>,
 }
+
+pub const SMS_AUTH_MARKER: &str = "!sms!";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthResponse {
     pub user_id: String,
     pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

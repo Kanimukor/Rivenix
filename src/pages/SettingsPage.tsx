@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "@/db/api";
+import { useAuthStore } from "@/store";
 import {
   useCategories, useCreateCategory, useDeleteCategory,
 } from "@/hooks/use-queries";
@@ -14,10 +15,16 @@ import { Trash2, Plus, Loader2, RefreshCw } from "lucide-react";
 import { generatePassword, MIN_PASSWORD_LENGTH } from "@/lib/password";
 
 export function SettingsPage() {
+  const phone = useAuthStore((s) => s.user?.phone);
+
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <PasswordChangeSection />
-      <Separator />
+      {!phone && (
+        <>
+          <PasswordChangeSection />
+          <Separator />
+        </>
+      )}
       <CategoriesSection />
     </div>
   );

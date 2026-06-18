@@ -1,6 +1,7 @@
 export interface AuthResponse {
   user_id: string;
   username: string;
+  phone?: string | null;
 }
 
 export type ProfileStatus = "high" | "medium" | "low";

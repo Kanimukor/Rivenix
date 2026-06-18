@@ -41,6 +41,13 @@ async function request<T>(
     throw new ApiError(body?.error ?? "Не авторизован");
   }
 
+  if (res.status === 429) {
+    const body = await res.json().catch(() => null);
+    const err = new ApiError(body?.error ?? "Подождите перед повторной отправкой");
+    (err as ApiError & { retryAfter?: number }).retryAfter = body?.retry_after;
+    throw err;
+  }
+
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     throw new ApiError(body?.error ?? `Ошибка ${res.status}`);
@@ -70,6 +77,27 @@ function qs(params: Record<string, string | number | undefined>): string {
 }
 
 export const api = {
+  sendSmsCode: (phone: string, purpose: "login" | "register") =>
+    request<{ ok: boolean; retry_after?: number; dev_code?: string }>(
+      "/auth/sms/send",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, purpose }),
+      }
+    ),
+
+  verifySmsRegister: (phone: string, code: string) =>
+    request<AuthResponse>("/auth/sms/verify-register", {
+      method: "POST",
+      body: JSON.stringify({ phone, code }),
+    }),
+
+  verifySmsLogin: (phone: string, code: string) =>
+    request<AuthResponse>("/auth/sms/verify-login", {
+      method: "POST",
+      body: JSON.stringify({ phone, code }),
+    }),
+
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", {
       method: "POST",

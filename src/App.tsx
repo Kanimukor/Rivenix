@@ -33,7 +33,11 @@ function AppContent() {
     api.checkSession()
       .then((session) => {
         if (session) {
-          setUser({ userId: session.user_id, username: session.username });
+          setUser({
+            userId: session.user_id,
+            username: session.username,
+            phone: session.phone ?? undefined,
+          });
         }
       })
       .catch(() => {})

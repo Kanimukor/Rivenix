@@ -10,6 +10,8 @@ services:
       RIVENIX_STATIC_DIR: /app/dist
       RIVENIX_PORT: 3000
       RIVENIX_COOKIE_SECURE: ${RIVENIX_COOKIE_SECURE:-true}
+      RIVENIX_SMS_API_KEY: ${RIVENIX_SMS_API_KEY:-}
+      RIVENIX_SMS_DEV: ${RIVENIX_SMS_DEV:-false}
     volumes:
       - rivenix_data:/app/data
 

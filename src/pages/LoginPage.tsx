@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { api } from "@/db/api";
 import { useAuthStore } from "@/store";
 import { Button } from "@/components/ui/button";
@@ -6,46 +6,94 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { TrendingUp, Loader2, RefreshCw, Eye, EyeOff } from "lucide-react";
-import { generatePassword, MIN_USERNAME_LENGTH, MIN_PASSWORD_LENGTH } from "@/lib/password";
+import { TrendingUp, Loader2 } from "lucide-react";
+import { formatPhoneInput, isValidPhone } from "@/lib/phone";
+
+type AuthStep = "phone" | "code";
+type AuthPurpose = "login" | "register";
 
 export function LoginPage() {
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+  const [mode, setMode] = useState<AuthPurpose>("login");
+  const [step, setStep] = useState<AuthStep>("phone");
+  const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("");
   const [error, setError] = useState("");
-  const [usernameError, setUsernameError] = useState("");
+  const [phoneError, setPhoneError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [devCode, setDevCode] = useState<string | null>(null);
   const setUser = useAuthStore((s) => s.setUser);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
 
   const resetForm = () => {
     setError("");
-    setUsernameError("");
-    setPassword("");
-    setConfirmPassword("");
-    setShowPassword(false);
+    setPhoneError("");
+    setPhone("");
+    setCode("");
+    setStep("phone");
+    setDevCode(null);
+    setCooldown(0);
   };
 
   const getErrorMessage = (err: unknown) =>
     err instanceof Error ? err.message : String(err);
 
-  const handleGeneratePassword = () => {
-    const generated = generatePassword(16);
-    setPassword(generated);
-    setConfirmPassword(generated);
-    setShowPassword(true);
+  const handleSendCode = useCallback(async () => {
     setError("");
-  };
+    setPhoneError("");
+    setDevCode(null);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
+    if (!isValidPhone(phone)) {
+      setPhoneError("Введите номер в формате +7 (900) 123-45-67");
+      return;
+    }
+
     setLoading(true);
     try {
-      const res = await api.login(username, password);
-      setUser({ userId: res.user_id, username: res.username });
+      const res = await api.sendSmsCode(phone, mode);
+      setStep("code");
+      setCode("");
+      setCooldown(res.retry_after ?? 60);
+      if (res.dev_code) setDevCode(res.dev_code);
+    } catch (err) {
+      const message = getErrorMessage(err);
+      const retry = (err as Error & { retryAfter?: number }).retryAfter;
+      if (retry) setCooldown(retry);
+      if (message.includes("номер") || message.includes("Номер")) {
+        setPhoneError(message);
+      } else {
+        setError(message);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [phone, mode]);
+
+  const handleVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+
+    if (code.trim().length !== 6) {
+      setError("Введите 6-значный код из SMS");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res =
+        mode === "register"
+          ? await api.verifySmsRegister(phone, code.trim())
+          : await api.verifySmsLogin(phone, code.trim());
+      setUser({
+        userId: res.user_id,
+        username: res.username,
+        phone: res.phone ?? undefined,
+      });
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -53,42 +101,13 @@ export function LoginPage() {
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setUsernameError("");
-
-    const trimmedUsername = username.trim();
-    if (trimmedUsername.length < MIN_USERNAME_LENGTH) {
-      setUsernameError(`Минимум ${MIN_USERNAME_LENGTH} символов`);
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError("Пароли не совпадают");
-      return;
-    }
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      setError(`Пароль должен быть не менее ${MIN_PASSWORD_LENGTH} символов`);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await api.register(trimmedUsername, password);
-      setUser({ userId: res.user_id, username: res.username });
-    } catch (err) {
-      const message = getErrorMessage(err);
-      if (message.includes("Логин")) {
-        setUsernameError(message);
-      } else {
-        setError(message);
-      }
-    } finally {
-      setLoading(false);
-    }
+  const handlePhoneChange = (value: string) => {
+    setPhone(formatPhoneInput(value));
+    if (phoneError) setPhoneError("");
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+    <div className="flex min-h-[100dvh] items-center justify-center bg-background p-4">
       <Card className="w-full max-w-md border-border/50">
         <CardHeader className="text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
@@ -101,7 +120,7 @@ export function LoginPage() {
           <Tabs
             value={mode}
             onValueChange={(v) => {
-              setMode(v as "login" | "register");
+              setMode(v as AuthPurpose);
               resetForm();
             }}
           >
@@ -110,126 +129,105 @@ export function LoginPage() {
               <TabsTrigger value="register">Регистрация</TabsTrigger>
             </TabsList>
 
-            <TabsContent value="login">
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="login-username">Логин</Label>
-                  <Input
-                    id="login-username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Ваш логин"
-                    autoFocus
-                    required
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="login-password">Пароль</Label>
-                  <Input
-                    id="login-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    required
-                  />
-                </div>
-                {error && <p className="text-sm text-destructive">{error}</p>}
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading && <Loader2 className="animate-spin" />}
-                  Войти
-                </Button>
-              </form>
-            </TabsContent>
-
-            <TabsContent value="register">
-              <form onSubmit={handleRegister} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="reg-username">Логин</Label>
-                  <Input
-                    id="reg-username"
-                    value={username}
-                    onChange={(e) => {
-                      setUsername(e.target.value);
-                      if (usernameError) setUsernameError("");
-                    }}
-                    placeholder={`Например: mycompany (${MIN_USERNAME_LENGTH}+ символов)`}
-                    autoFocus
-                    required
-                    aria-invalid={!!usernameError}
-                    className={usernameError ? "border-destructive" : undefined}
-                  />
-                  {usernameError && (
-                    <p className="text-sm text-destructive">{usernameError}</p>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="reg-password">Пароль</Label>
-                    <div className="flex items-center gap-1">
+            {(["login", "register"] as const).map((tab) => (
+              <TabsContent key={tab} value={tab}>
+                {step === "phone" ? (
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <Label htmlFor={`${tab}-phone`}>Номер телефона</Label>
+                      <Input
+                        id={`${tab}-phone`}
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
+                        value={phone}
+                        onChange={(e) => handlePhoneChange(e.target.value)}
+                        placeholder="+7 (900) 123-45-67"
+                        autoFocus
+                        aria-invalid={!!phoneError}
+                        className={phoneError ? "border-destructive" : undefined}
+                      />
+                      {phoneError && (
+                        <p className="text-sm text-destructive">{phoneError}</p>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        На номер придёт SMS с кодом подтверждения
+                      </p>
+                    </div>
+                    {error && <p className="text-sm text-destructive">{error}</p>}
+                    <Button
+                      type="button"
+                      className="w-full"
+                      disabled={loading || cooldown > 0}
+                      onClick={handleSendCode}
+                    >
+                      {loading && <Loader2 className="animate-spin" />}
+                      {cooldown > 0 ? `Повторить через ${cooldown} с` : "Получить код"}
+                    </Button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleVerify} className="space-y-4">
+                    <div className="space-y-2">
+                      <Label htmlFor={`${tab}-code`}>Код из SMS</Label>
+                      <Input
+                        id={`${tab}-code`}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        value={code}
+                        onChange={(e) =>
+                          setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                        }
+                        placeholder="000000"
+                        className="text-center text-lg tracking-[0.3em]"
+                        autoFocus
+                        required
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Код отправлен на {phone}
+                      </p>
+                      {devCode && (
+                        <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                          Dev-режим: код {devCode}
+                        </p>
+                      )}
+                    </div>
+                    {error && <p className="text-sm text-destructive">{error}</p>}
+                    <Button type="submit" className="w-full" disabled={loading}>
+                      {loading && <Loader2 className="animate-spin" />}
+                      {tab === "register" ? "Создать аккаунт" : "Войти"}
+                    </Button>
+                    <div className="flex gap-2">
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        onClick={() => setShowPassword((v) => !v)}
-                        aria-label={showPassword ? "Скрыть пароли" : "Показать пароли"}
+                        className="flex-1"
+                        onClick={() => {
+                          setStep("phone");
+                          setCode("");
+                          setError("");
+                        }}
                       >
-                        {showPassword ? (
-                          <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
-                        ) : (
-                          <Eye className="h-3.5 w-3.5 text-muted-foreground" />
-                        )}
+                        Изменить номер
                       </Button>
                       <Button
                         type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 gap-1.5 text-xs"
-                        onClick={handleGeneratePassword}
+                        variant="outline"
+                        className="flex-1"
+                        disabled={loading || cooldown > 0}
+                        onClick={handleSendCode}
                       >
-                        <RefreshCw className="h-3 w-3" />
-                        Сгенерировать
+                        {cooldown > 0 ? `${cooldown} с` : "Новый код"}
                       </Button>
                     </div>
-                  </div>
-                  <Input
-                    id="reg-password"
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={`Минимум ${MIN_PASSWORD_LENGTH} символов`}
-                    required
-                    minLength={MIN_PASSWORD_LENGTH}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="reg-confirm">Подтвердите пароль</Label>
-                  <Input
-                    id="reg-confirm"
-                    type={showPassword ? "text" : "password"}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="••••••••"
-                    required
-                    minLength={MIN_PASSWORD_LENGTH}
-                  />
-                </div>
-                {showPassword && password && (
-                  <p className="rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-xs text-muted-foreground break-all">
-                    Сохраните пароль в надёжном месте перед регистрацией
+                  </form>
+                )}
+                {tab === "register" && step === "phone" && (
+                  <p className="mt-4 text-center text-xs text-muted-foreground">
+                    У каждого пользователя — отдельный учёт финансов
                   </p>
                 )}
-                {error && <p className="text-sm text-destructive">{error}</p>}
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading && <Loader2 className="animate-spin" />}
-                  Создать аккаунт
-                </Button>
-                <p className="text-center text-xs text-muted-foreground">
-                  У каждого пользователя — отдельный учёт финансов
-                </p>
-              </form>
-            </TabsContent>
+              </TabsContent>
+            ))}
           </Tabs>
         </CardContent>
       </Card>

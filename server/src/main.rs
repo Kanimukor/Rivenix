@@ -1,6 +1,8 @@
 mod auth;
 mod db;
 mod models;
+mod phone;
+mod sms;
 
 use auth::{clear_session_cookie, create_token, make_session_cookie, verify_token, COOKIE_NAME};
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -13,6 +15,8 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use db::Database;
 use models::*;
+use phone::{format_phone_display, normalize_phone};
+use sms::{send_otp_sms, SmsConfig};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -27,6 +31,7 @@ struct AppState {
     db: Arc<Mutex<Database>>,
     jwt_secret: Arc<String>,
     cookie_secure: bool,
+    sms: SmsConfig,
 }
 
 #[derive(Serialize)]
@@ -40,11 +45,31 @@ struct OkBody {
 }
 
 #[derive(Deserialize)]
+struct SmsSendBody {
+    phone: String,
+    purpose: String,
+}
+
+#[derive(Deserialize)]
+struct SmsVerifyBody {
+    phone: String,
+    code: String,
+}
+
+#[derive(Serialize)]
+struct SmsSendResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dev_code: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct LoginBody {
     username: String,
     password: String,
 }
-
 #[derive(Deserialize)]
 struct ChangePasswordBody {
     #[serde(rename = "oldPassword")]
@@ -144,6 +169,149 @@ fn user_id_from_jar(jar: &CookieJar, secret: &str) -> Result<String, Response> {
     verify_token(&token, secret).map_err(|e| err_response(StatusCode::UNAUTHORIZED, e))
 }
 
+fn auth_response_from_user(user: &User) -> AuthResponse {
+    AuthResponse {
+        user_id: user.id.clone(),
+        username: user.username.clone(),
+        phone: user.phone.clone(),
+    }
+}
+
+fn generate_otp_code() -> String {
+    format!("{:06}", rand::random::<u32>() % 1_000_000)
+}
+
+fn issue_session(jar: CookieJar, state: &AppState, user: &User) -> Response {
+    let token = match create_token(&user.id, &state.jwt_secret) {
+        Ok(t) => t,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let jar = jar.add(make_session_cookie(&token, state.cookie_secure));
+    (jar, Json(auth_response_from_user(user))).into_response()
+}
+
+async fn send_sms_code(State(state): State<AppState>, Json(body): Json<SmsSendBody>) -> Response {
+    let phone = match normalize_phone(&body.phone) {
+        Ok(p) => p,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+
+    let purpose = body.purpose.as_str();
+    if purpose != "register" && purpose != "login" {
+        return err_response(StatusCode::BAD_REQUEST, "Некорректный тип запроса");
+    }
+
+    let code = generate_otp_code();
+    let dev_mode = state.sms.dev_mode;
+    let sms = state.sms.clone();
+
+    {
+        let db = state.db.lock().unwrap();
+        let exists = match db.get_user_by_phone(&phone) {
+            Ok(v) => v.is_some(),
+            Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e)),
+        };
+
+        if purpose == "register" && exists {
+            return err_response(StatusCode::BAD_REQUEST, "Номер уже зарегистрирован. Войдите в аккаунт.");
+        }
+        if purpose == "login" && !exists {
+            return err_response(StatusCode::BAD_REQUEST, "Номер не найден. Зарегистрируйтесь.");
+        }
+
+        let cooldown = match db.sms_cooldown_remaining(&phone, purpose, 60) {
+            Ok(v) => v,
+            Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e)),
+        };
+        if cooldown > 0 {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(SmsSendResponse {
+                    ok: false,
+                    retry_after: Some(cooldown),
+                    dev_code: None,
+                }),
+            )
+                .into_response();
+        }
+
+        if let Err(e) = db.create_sms_otp(&phone, purpose, &code, 300) {
+            return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e));
+        }
+    }
+
+    if let Err(e) = send_otp_sms(&sms, &phone, &code).await {
+        return err_response(StatusCode::BAD_GATEWAY, e);
+    }
+
+    Json(SmsSendResponse {
+        ok: true,
+        retry_after: Some(60),
+        dev_code: if dev_mode { Some(code) } else { None },
+    })
+    .into_response()
+}
+
+async fn verify_sms_register(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Json(body): Json<SmsVerifyBody>,
+) -> Response {
+    let phone = match normalize_phone(&body.phone) {
+        Ok(p) => p,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+
+    let code = body.code.trim();
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return err_response(StatusCode::BAD_REQUEST, "Код должен состоять из 6 цифр");
+    }
+
+    let db = state.db.lock().unwrap();
+    if let Err(e) = db.verify_sms_otp(&phone, "register", code) {
+        return err_response(StatusCode::BAD_REQUEST, db_err(e));
+    }
+
+    let display = format_phone_display(&phone);
+    let user = match db.register_user_by_phone(&phone, &display) {
+        Ok(u) => u,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, db_err(e)),
+    };
+    drop(db);
+
+    issue_session(jar, &state, &user)
+}
+
+async fn verify_sms_login(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Json(body): Json<SmsVerifyBody>,
+) -> Response {
+    let phone = match normalize_phone(&body.phone) {
+        Ok(p) => p,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+
+    let code = body.code.trim();
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return err_response(StatusCode::BAD_REQUEST, "Код должен состоять из 6 цифр");
+    }
+
+    let db = state.db.lock().unwrap();
+    if let Err(e) = db.verify_sms_otp(&phone, "login", code) {
+        return err_response(StatusCode::BAD_REQUEST, db_err(e));
+    }
+
+    let user = match db.get_user_by_phone(&phone) {
+        Ok(Some(u)) => u,
+        Ok(None) => return err_response(StatusCode::NOT_FOUND, "Пользователь не найден"),
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e)),
+    };
+    drop(db);
+
+    issue_session(jar, &state, &user)
+}
+
 async fn register(
     State(state): State<AppState>,
     jar: CookieJar,
@@ -168,10 +336,7 @@ async fn register(
     let jar = jar.add(make_session_cookie(&token, state.cookie_secure));
     (
         jar,
-        Json(AuthResponse {
-            user_id: user.id,
-            username: user.username,
-        }),
+        Json(auth_response_from_user(&user)),
     )
         .into_response()
 }
@@ -193,6 +358,13 @@ async fn login(
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
+    if user.password_hash == models::SMS_AUTH_MARKER {
+        return err_response(
+            StatusCode::BAD_REQUEST,
+            "Вход по SMS — смена пароля недоступна",
+        );
+    }
+
     let valid = match bcrypt::verify(&body.password, &user.password_hash) {
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -208,14 +380,7 @@ async fn login(
     };
 
     let jar = jar.add(make_session_cookie(&token, state.cookie_secure));
-    (
-        jar,
-        Json(AuthResponse {
-            user_id: user.id,
-            username: user.username,
-        }),
-    )
-        .into_response()
+    (jar, Json(auth_response_from_user(&user))).into_response()
 }
 
 async fn logout(jar: CookieJar) -> Response {
@@ -235,11 +400,7 @@ async fn check_session(State(state): State<AppState>, jar: CookieJar) -> Respons
     };
 
     match user {
-        Ok(Some(u)) => Json(AuthResponse {
-            user_id: u.id,
-            username: u.username,
-        })
-        .into_response(),
+        Ok(Some(u)) => Json(auth_response_from_user(&u)).into_response(),
         Ok(None) => err_response(StatusCode::UNAUTHORIZED, "Сессия недействительна"),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -257,6 +418,17 @@ async fn change_password(
 
     let result = {
         let db = state.db.lock().unwrap();
+        let can_change = match db.can_change_password(&user_id) {
+            Ok(v) => v,
+            Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, db_err(e)),
+        };
+        if !can_change {
+            return err_response(
+                StatusCode::BAD_REQUEST,
+                "Аккаунт по номеру телефона — смена пароля недоступна",
+            );
+        }
+
         let user = match db.get_user_by_id(&user_id).map_err(db_err) {
             Ok(Some(u)) => u,
             Ok(None) => return err_response(StatusCode::NOT_FOUND, "Пользователь не найден"),
@@ -691,6 +863,9 @@ async fn get_category_statistics(
 
 fn api_router(state: AppState) -> Router {
     Router::new()
+        .route("/auth/sms/send", post(send_sms_code))
+        .route("/auth/sms/verify-register", post(verify_sms_register))
+        .route("/auth/sms/verify-login", post(verify_sms_login))
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
@@ -738,6 +913,11 @@ async fn main() {
     let cookie_secure = std::env::var("RIVENIX_COOKIE_SECURE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let sms_api_key = std::env::var("RIVENIX_SMS_API_KEY").ok();
+    let sms_dev = match std::env::var("RIVENIX_SMS_DEV") {
+        Ok(v) => v == "1" || v.eq_ignore_ascii_case("true"),
+        Err(_) => sms_api_key.is_none(),
+    };
 
     let db_path = PathBuf::from(&db_path);
     if let Some(parent) = db_path.parent() {
@@ -750,7 +930,15 @@ async fn main() {
         db: Arc::new(Mutex::new(database)),
         jwt_secret: Arc::new(jwt_secret),
         cookie_secure,
+        sms: SmsConfig {
+            api_key: sms_api_key,
+            dev_mode: sms_dev,
+        },
     };
+
+    if sms_dev {
+        tracing::warn!("SMS dev mode: codes are logged, not sent via SMS.ru");
+    }
 
     let cors_origin = std::env::var("RIVENIX_CORS_ORIGIN")
         .unwrap_or_else(|_| "http://localhost:1420".into());

@@ -3,9 +3,9 @@ import { persist } from "zustand/middleware";
 import type { AppPage, ViewMode } from "@/types";
 
 interface AuthState {
-  user: { userId: string; username: string } | null;
+  user: { userId: string; username: string; phone?: string } | null;
   isAuthenticated: boolean;
-  setUser: (user: { userId: string; username: string } | null) => void;
+  setUser: (user: { userId: string; username: string; phone?: string } | null) => void;
   logout: () => void;
 }
 

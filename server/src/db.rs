@@ -83,6 +83,28 @@ impl Database {
         }
 
         self.migrate_user_isolation()?;
+        self.migrate_phone_auth()?;
+        Ok(())
+    }
+
+    fn migrate_phone_auth(&self) -> SqlResult<()> {
+        self.add_column_if_missing("users", "phone", "TEXT")?;
+        self.conn.execute_batch(
+            "
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS sms_otp (
+                id TEXT PRIMARY KEY,
+                phone TEXT NOT NULL,
+                purpose TEXT NOT NULL CHECK(purpose IN ('register', 'login')),
+                code_hash TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sms_otp_phone ON sms_otp(phone, purpose);
+            ",
+        )?;
         Ok(())
     }
 
@@ -200,6 +222,7 @@ impl Database {
             id,
             username: username.to_string(),
             password_hash: hash,
+            phone: None,
         })
     }
 
@@ -271,7 +294,7 @@ impl Database {
 
     pub fn get_user_by_username(&self, username: &str) -> SqlResult<Option<User>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, username, password_hash FROM users WHERE username = ?1",
+            "SELECT id, username, password_hash, phone FROM users WHERE username = ?1",
         )?;
         let mut rows = stmt.query(params![username])?;
         if let Some(row) = rows.next()? {
@@ -279,22 +302,175 @@ impl Database {
                 id: row.get(0)?,
                 username: row.get(1)?,
                 password_hash: row.get(2)?,
+                phone: row.get(3)?,
             }))
         } else {
             Ok(None)
         }
     }
 
+    pub fn get_user_by_phone(&self, phone: &str) -> SqlResult<Option<User>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, username, password_hash, phone FROM users WHERE phone = ?1")?;
+        let mut rows = stmt.query(params![phone])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(User {
+                id: row.get(0)?,
+                username: row.get(1)?,
+                password_hash: row.get(2)?,
+                phone: row.get(3)?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn register_user_by_phone(&self, phone: &str, display_name: &str) -> SqlResult<User> {
+        if self.get_user_by_phone(phone)?.is_some() {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("Пользователь с этим номером уже зарегистрирован".into()),
+            ));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.conn.execute(
+            "INSERT INTO users (id, username, password_hash, phone, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, display_name, crate::models::SMS_AUTH_MARKER, phone, now],
+        )?;
+        self.seed_user_categories(&id)?;
+        Ok(User {
+            id,
+            username: display_name.to_string(),
+            password_hash: crate::models::SMS_AUTH_MARKER.to_string(),
+            phone: Some(phone.to_string()),
+        })
+    }
+
+    pub fn can_change_password(&self, user_id: &str) -> SqlResult<bool> {
+        let user = self
+            .get_user_by_id(user_id)?
+            .ok_or_else(|| {
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTFOUND),
+                    Some("Пользователь не найден".into()),
+                )
+            })?;
+        Ok(user.password_hash != crate::models::SMS_AUTH_MARKER)
+    }
+
+    pub fn create_sms_otp(
+        &self,
+        phone: &str,
+        purpose: &str,
+        code: &str,
+        ttl_secs: i64,
+    ) -> SqlResult<()> {
+        let now = Local::now();
+        let created_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        let expires_at = (now + chrono::Duration::seconds(ttl_secs))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+
+        let hash = bcrypt::hash(code, bcrypt::DEFAULT_COST).map_err(|e| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERNAL),
+                Some(e.to_string()),
+            )
+        })?;
+
+        self.conn.execute(
+            "DELETE FROM sms_otp WHERE phone = ?1 AND purpose = ?2",
+            params![phone, purpose],
+        )?;
+
+        self.conn.execute(
+            "INSERT INTO sms_otp (id, phone, purpose, code_hash, attempts, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            params![Uuid::new_v4().to_string(), phone, purpose, hash, expires_at, created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn sms_cooldown_remaining(&self, phone: &str, purpose: &str, cooldown_secs: i64) -> SqlResult<i64> {
+        let latest: Option<String> = self.conn.query_row(
+            "SELECT created_at FROM sms_otp WHERE phone = ?1 AND purpose = ?2 ORDER BY created_at DESC LIMIT 1",
+            params![phone, purpose],
+            |row| row.get(0),
+        ).ok();
+
+        if let Some(created_at) = latest {
+            if let Ok(created) = chrono::NaiveDateTime::parse_from_str(&created_at, "%Y-%m-%d %H:%M:%S") {
+                let elapsed = Local::now().naive_local() - created;
+                let remaining = cooldown_secs - elapsed.num_seconds();
+                if remaining > 0 {
+                    return Ok(remaining);
+                }
+            }
+        }
+        Ok(0)
+    }
+
+    pub fn verify_sms_otp(&self, phone: &str, purpose: &str, code: &str) -> SqlResult<bool> {
+        let row: Option<(String, String, i64, String)> = self.conn.query_row(
+            "SELECT id, code_hash, attempts, expires_at FROM sms_otp WHERE phone = ?1 AND purpose = ?2 ORDER BY created_at DESC LIMIT 1",
+            params![phone, purpose],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).ok();
+
+        let Some((id, hash, attempts, expires_at)) = row else {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("Код не найден. Запросите новый.".into()),
+            ));
+        };
+
+        if attempts >= 5 {
+            self.conn.execute("DELETE FROM sms_otp WHERE id = ?1", params![id])?;
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("Превышено число попыток. Запросите новый код.".into()),
+            ));
+        }
+
+        if let Ok(exp) = chrono::NaiveDateTime::parse_from_str(&expires_at, "%Y-%m-%d %H:%M:%S") {
+            if Local::now().naive_local() > exp {
+                self.conn.execute("DELETE FROM sms_otp WHERE id = ?1", params![id])?;
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                    Some("Код истёк. Запросите новый.".into()),
+                ));
+            }
+        }
+
+        let valid = bcrypt::verify(code, &hash).unwrap_or(false);
+        if valid {
+            self.conn.execute("DELETE FROM sms_otp WHERE id = ?1", params![id])?;
+            Ok(true)
+        } else {
+            self.conn.execute(
+                "UPDATE sms_otp SET attempts = attempts + 1 WHERE id = ?1",
+                params![id],
+            )?;
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("Неверный код".into()),
+            ))
+        }
+    }
+
     pub fn get_user_by_id(&self, id: &str) -> SqlResult<Option<User>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, username, password_hash FROM users WHERE id = ?1")?;
+            .prepare("SELECT id, username, password_hash, phone FROM users WHERE id = ?1")?;
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
             Ok(Some(User {
                 id: row.get(0)?,
                 username: row.get(1)?,
                 password_hash: row.get(2)?,
+                phone: row.get(3)?,
             }))
         } else {
             Ok(None)
