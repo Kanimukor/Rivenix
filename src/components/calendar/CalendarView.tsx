@@ -98,9 +98,9 @@ export function CalendarView() {
         onViewChange={setCalendarView}
       />
 
-      <div className="grid grid-cols-7 gap-1">
+      <div className="grid grid-cols-7 gap-0.5 sm:gap-1">
         {WEEKDAY_NAMES.map((d) => (
-          <div key={d} className="py-2 text-center text-xs font-medium text-muted-foreground">
+          <div key={d} className="py-1 text-center text-[10px] font-medium text-muted-foreground sm:py-2 sm:text-xs">
             {d}
           </div>
         ))}
@@ -115,15 +115,15 @@ export function CalendarView() {
             <button
               key={dateStr}
               onClick={() => handleDayClick(dateStr)}
-              className={`group relative flex min-h-[80px] flex-col rounded-lg border p-2 text-left transition-all hover:shadow-md sm:min-h-[100px] ${
+              className={`group relative flex min-h-[3.25rem] flex-col rounded-md border p-0.5 text-left transition-all hover:shadow-md sm:min-h-[80px] sm:rounded-lg sm:p-2 lg:min-h-[100px] ${
                 isToday ? "border-primary ring-1 ring-primary/30" : "border-border/50"
               } ${summary ? getProfitBg(profit) : "hover:bg-accent/30"}`}
             >
-              <span className={`text-sm font-medium ${isToday ? "text-primary" : ""}`}>
+              <span className={`text-xs font-medium sm:text-sm ${isToday ? "text-primary" : ""}`}>
                 {day}
               </span>
               {summary && (
-                <div className="mt-auto space-y-0.5">
+                <div className="mt-auto hidden space-y-0.5 sm:block">
                   {summary.income > 0 && (
                     <p className="text-[10px] text-profit truncate">+{formatCurrency(summary.income)}</p>
                   )}
@@ -134,6 +134,13 @@ export function CalendarView() {
                     {formatCurrency(profit)}
                   </p>
                 </div>
+              )}
+              {summary && profit !== 0 && (
+                <span
+                  className={`absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full sm:hidden ${
+                    profit > 0 ? "bg-profit" : "bg-loss"
+                  }`}
+                />
               )}
             </button>
           );
@@ -152,20 +159,21 @@ function CalendarHeader({
   onViewChange: (v: "month" | "year") => void;
 }) {
   return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center gap-2">
-        <Button variant="outline" size="icon" onClick={() => onNavigate(-1)}>
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center justify-center gap-1 sm:gap-2">
+        <Button variant="outline" size="icon" className="h-8 w-8 shrink-0" onClick={() => onNavigate(-1)}>
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <h2 className="min-w-[180px] text-center text-lg font-semibold">{label}</h2>
-        <Button variant="outline" size="icon" onClick={() => onNavigate(1)}>
+        <h2 className="min-w-0 flex-1 text-center text-base font-semibold sm:min-w-[180px] sm:text-lg">{label}</h2>
+        <Button variant="outline" size="icon" className="h-8 w-8 shrink-0" onClick={() => onNavigate(1)}>
           <ChevronRight className="h-4 w-4" />
         </Button>
       </div>
-      <div className="flex gap-1">
+      <div className="flex justify-center gap-1">
         <Button
           variant={view === "month" ? "default" : "outline"}
           size="sm"
+          className="flex-1 sm:flex-none"
           onClick={() => onViewChange("month")}
         >
           Месяц
@@ -173,6 +181,7 @@ function CalendarHeader({
         <Button
           variant={view === "year" ? "default" : "outline"}
           size="sm"
+          className="flex-1 sm:flex-none"
           onClick={() => onViewChange("year")}
         >
           Год

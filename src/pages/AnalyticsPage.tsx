@@ -79,15 +79,15 @@ export function AnalyticsPage() {
         </CardHeader>
         <CardContent>
           <div className="flex flex-wrap items-end gap-4">
-            <div className="space-y-2">
+            <div className="space-y-2 flex-1 min-w-[140px]">
               <Label>С даты</Label>
-              <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              <Input type="date" className="w-full" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2 flex-1 min-w-[140px]">
               <Label>По дату</Label>
-              <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+              <Input type="date" className="w-full" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
             </div>
-            <div className="flex gap-2">
+            <div className="flex w-full flex-wrap gap-2 sm:w-auto">
               <Button variant="outline" size="sm" onClick={handleExportCSV} className="gap-2">
                 <Download className="h-4 w-4" /> CSV
               </Button>
@@ -100,7 +100,7 @@ export function AnalyticsPage() {
       </Card>
 
       <Tabs value={chartView} onValueChange={(v) => setChartView(v as ChartView)}>
-        <TabsList>
+        <TabsList className="flex h-auto w-full flex-wrap gap-1">
           <TabsTrigger value="balance">Баланс</TabsTrigger>
           <TabsTrigger value="bar">Доходы vs Расходы</TabsTrigger>
           <TabsTrigger value="pie">Категории расходов</TabsTrigger>
@@ -111,7 +111,8 @@ export function AnalyticsPage() {
             {balanceData.length === 0 ? (
               <EmptyChart />
             ) : (
-              <ResponsiveContainer width="100%" height={350}>
+              <ChartArea>
+                <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={balanceData}>
                   <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                   <XAxis dataKey="date" className="text-xs" tick={{ fill: "hsl(var(--muted-foreground))" }} />
@@ -122,7 +123,8 @@ export function AnalyticsPage() {
                   />
                   <Line type="monotone" dataKey="balance" stroke="hsl(var(--profit))" strokeWidth={2} dot={false} name="Баланс" />
                 </LineChart>
-              </ResponsiveContainer>
+                </ResponsiveContainer>
+              </ChartArea>
             )}
           </ChartCard>
         </TabsContent>
@@ -132,7 +134,8 @@ export function AnalyticsPage() {
             {balanceData.length === 0 ? (
               <EmptyChart />
             ) : (
-              <ResponsiveContainer width="100%" height={350}>
+              <ChartArea>
+                <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={balanceData}>
                   <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                   <XAxis dataKey="date" tick={{ fill: "hsl(var(--muted-foreground))" }} />
@@ -145,7 +148,8 @@ export function AnalyticsPage() {
                   <Bar dataKey="income" fill="hsl(var(--profit))" name="Доход" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="expense" fill="hsl(var(--loss))" name="Расход" radius={[4, 4, 0, 0]} />
                 </BarChart>
-              </ResponsiveContainer>
+                </ResponsiveContainer>
+              </ChartArea>
             )}
           </ChartCard>
         </TabsContent>
@@ -155,14 +159,15 @@ export function AnalyticsPage() {
             {pieData.length === 0 ? (
               <EmptyChart />
             ) : (
-              <ResponsiveContainer width="100%" height={350}>
+              <ChartArea>
+                <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
                     data={pieData}
                     cx="50%"
                     cy="50%"
-                    innerRadius={60}
-                    outerRadius={120}
+                    innerRadius={40}
+                    outerRadius={80}
                     paddingAngle={2}
                     dataKey="value"
                     label={({ name, percentage }) => `${name} (${percentage.toFixed(0)}%)`}
@@ -173,13 +178,18 @@ export function AnalyticsPage() {
                   </Pie>
                   <Tooltip formatter={(value: number) => formatCurrency(value)} />
                 </PieChart>
-              </ResponsiveContainer>
+                </ResponsiveContainer>
+              </ChartArea>
             )}
           </ChartCard>
         </TabsContent>
       </Tabs>
     </div>
   );
+}
+
+function ChartArea({ children }: { children: React.ReactNode }) {
+  return <div className="h-[260px] sm:h-[350px]">{children}</div>;
 }
 
 function ChartCard({ title, children }: { title: string; children: React.ReactNode }) {
@@ -195,7 +205,7 @@ function ChartCard({ title, children }: { title: string; children: React.ReactNo
 
 function EmptyChart() {
   return (
-    <div className="flex h-[350px] items-center justify-center text-muted-foreground">
+    <div className="flex h-[260px] items-center justify-center text-muted-foreground sm:h-[350px]">
       Нет данных за выбранный период
     </div>
   );

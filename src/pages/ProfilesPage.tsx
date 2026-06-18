@@ -49,13 +49,13 @@ export function ProfilesPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-sm text-muted-foreground">
             Управление контактами и клиентами. Профили можно привязать к записям в календаре.
           </p>
         </div>
-        <Button onClick={openCreate} className="gap-2 shrink-0">
+        <Button onClick={openCreate} className="gap-2 w-full sm:w-auto shrink-0">
           <Plus className="h-4 w-4" />
           Добавить профиль
         </Button>
