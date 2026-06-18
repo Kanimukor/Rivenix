@@ -104,6 +104,12 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
 
+  adminLogin: (username: string, password: string) =>
+    request<AuthResponse>("/auth/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+
   register: (username: string, password: string) =>
     request<AuthResponse>("/auth/register", {
       method: "POST",

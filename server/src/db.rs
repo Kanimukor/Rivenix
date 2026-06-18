@@ -499,6 +499,26 @@ impl Database {
         Ok(())
     }
 
+    /// Находит пользователя по логину или создаёт его; пароль в БД синхронизируется с переданным.
+    pub fn sync_password_user(&self, username: &str, password: &str) -> SqlResult<User> {
+        let hash = bcrypt::hash(password, bcrypt::DEFAULT_COST).map_err(|e| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERNAL),
+                Some(e.to_string()),
+            )
+        })?;
+
+        if let Some(user) = self.get_user_by_username(username)? {
+            self.update_password(&user.id, &hash)?;
+            Ok(User {
+                password_hash: hash,
+                ..user
+            })
+        } else {
+            self.register_user(username, password)
+        }
+    }
+
     pub fn get_balance(&self, user_id: &str) -> SqlResult<f64> {
         let income: f64 = self.conn.query_row(
             "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type = 'income' AND user_id = ?1",

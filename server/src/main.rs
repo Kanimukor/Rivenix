@@ -27,11 +27,18 @@ use tower_http::{
 };
 
 #[derive(Clone)]
+struct AdminConfig {
+    username: String,
+    password: String,
+}
+
+#[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Database>>,
     jwt_secret: Arc<String>,
     cookie_secure: bool,
     sms: SmsConfig,
+    admin: Option<AdminConfig>,
 }
 
 #[derive(Serialize)]
@@ -374,6 +381,40 @@ async fn register(
         Json(auth_response_from_user(&user)),
     )
         .into_response()
+}
+
+async fn admin_login(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let admin = match &state.admin {
+        Some(a) => a,
+        None => {
+            return err_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Вход администратора не настроен",
+            )
+        }
+    };
+
+    let username = body.username.trim();
+    if username != admin.username || body.password != admin.password {
+        return err_response(StatusCode::UNAUTHORIZED, "Неверный логин или пароль");
+    }
+
+    let user = {
+        let db = state.db.lock().unwrap();
+        db.sync_password_user(username, &body.password)
+            .map_err(db_err)
+    };
+
+    let user = match user {
+        Ok(u) => u,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+
+    issue_session(jar, &state, &user)
 }
 
 async fn login(
@@ -902,6 +943,7 @@ fn api_router(state: AppState) -> Router {
         .route("/auth/sms/verify-register", post(verify_sms_register))
         .route("/auth/sms/verify-login", post(verify_sms_login))
         .route("/auth/register", post(register))
+        .route("/auth/admin/login", post(admin_login))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(check_session))
@@ -953,6 +995,26 @@ async fn main() {
         Ok(v) => v == "1" || v.eq_ignore_ascii_case("true"),
         Err(_) => sms_api_key.is_none(),
     };
+    let admin = match (
+        std::env::var("RIVENIX_ADMIN_USERNAME"),
+        std::env::var("RIVENIX_ADMIN_PASSWORD"),
+    ) {
+        (Ok(username), Ok(password))
+            if !username.trim().is_empty() && password.len() >= 8 =>
+        {
+            Some(AdminConfig {
+                username: username.trim().to_string(),
+                password,
+            })
+        }
+        (Ok(username), Ok(_password)) if !username.trim().is_empty() => {
+            tracing::warn!(
+                "RIVENIX_ADMIN_PASSWORD короче 8 символов — вход /authadmin/ отключён"
+            );
+            None
+        }
+        _ => None,
+    };
 
     let db_path = PathBuf::from(&db_path);
     if let Some(parent) = db_path.parent() {
@@ -969,10 +1031,14 @@ async fn main() {
             api_key: sms_api_key,
             dev_mode: sms_dev,
         },
+        admin,
     };
 
     if sms_dev {
         tracing::warn!("SMS dev mode: codes are logged, not sent via SMS.ru");
+    }
+    if state.admin.is_some() {
+        tracing::info!("Admin login enabled at /authadmin/");
     }
 
     let cors_origin = std::env::var("RIVENIX_CORS_ORIGIN")
